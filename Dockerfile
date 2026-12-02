@@ -1,11 +1,14 @@
-# Rebuild PHP 7.4.33 inside Mautic 4 with the official source backport for
-# CVE-2026-109618 and CVE-2026-109619. Mautic itself stays on v4.
-# php -v remains 7.4.33; the patch does not change the version string.
-# The backport turns PHP session upload progress off.
+# Rebuild PHP 7.4.33 inside Mautic 4 with remicollet EOL security backports.
+# Covers CVE-2026-109618 / CVE-2026-109619 and the 19 Nov 2026 advisories
+# backported from 8.2.36 (see remicollet/php-src-security NEWS).
+# Mautic itself stays on v4.
+# php -v remains 7.4.33; the patches do not change the version string.
+# session.upload_progress.enabled stays off by default.
 
 FROM mautic/mautic:v4 AS php-build
 
-ARG PHP_FIX_COMMIT=712e60f9edfd03f0960fc4fc3c2c375f42b90aa2
+# Tip of PHP-7.4-security-backports as of 2026-11-20 (includes 8.2.36 backports).
+ARG PHP_SECURITY_COMMIT=9a0a020ff74083b9d30666c041b515f0ff8f4d3c
 
 RUN set -eux; \
     { \
@@ -16,7 +19,7 @@ RUN set -eux; \
     echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99no-check-valid-until; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-        $PHPIZE_DEPS git patch \
+        $PHPIZE_DEPS git autoconf bison \
         libargon2-dev libcurl4-openssl-dev libonig-dev libreadline-dev libsodium-dev \
         libsqlite3-dev libssl-dev libxml2-dev zlib1g-dev \
     ; \
@@ -26,22 +29,18 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*
 
 RUN set -eux; \
-    git init -q /usr/src/php-fix; \
-    cd /usr/src/php-fix; \
-    git remote add origin https://github.com/php/php-src.git; \
-    git fetch -q --depth 2 --filter=blob:none origin "$PHP_FIX_COMMIT"; \
-    git diff "$PHP_FIX_COMMIT^" "$PHP_FIX_COMMIT" > /usr/src/php-fix.patch
+    git init -q /usr/src/php; \
+    cd /usr/src/php; \
+    git remote add origin https://github.com/remicollet/php-src-security.git; \
+    git fetch -q --depth 1 origin "$PHP_SECURITY_COMMIT"; \
+    git checkout -q FETCH_HEAD; \
+    rm -rf .git
 
 RUN set -eux; \
     export CFLAGS="$PHP_CFLAGS" CPPFLAGS="$PHP_CPPFLAGS" LDFLAGS="$PHP_LDFLAGS"; \
     configureOptions="$(php-config --configure-options)"; \
-    if [ ! -f /usr/src/php.tar.xz ]; then \
-        curl -fsSL -o /usr/src/php.tar.xz https://www.php.net/distributions/php-7.4.33.tar.xz; \
-        echo '924846abf93bc613815c55dd3f5809377813ac62a9ec4eb3778675b82a27b927  /usr/src/php.tar.xz' | sha256sum -c -; \
-    fi; \
-    docker-php-source extract; \
     cd /usr/src/php; \
-    patch -p1 --forward --no-backup-if-mismatch < /usr/src/php-fix.patch; \
+    ./buildconf --force; \
     mkdir -p /out/usr/src; \
     tar -cJf /out/usr/src/php.tar.xz -C /usr/src --exclude=.docker-delete-me \
         --transform 's,^php,php-7.4.33,' php; \
@@ -74,7 +73,8 @@ RUN set -eux; \
     rm -rf /tmp/pear; \
     docker-php-ext-enable redis; \
     php -v; \
-    php -m
+    php -m; \
+    php -i | grep -E 'session.upload_progress.enabled'
 
 # Copy application files into the web root.
 RUN tar cf - --one-file-system --exclude="./media" --exclude="./var/spool" --exclude="./var/tmp/imports" -C /usr/src/mautic . | tar xf -
